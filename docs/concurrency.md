@@ -8,6 +8,8 @@
 | TX completion | NAPI softirq | `tx_lock` |
 | RX completion | NAPI softirq | single NAPI instance |
 | interrupt | hard IRQ | device interrupt mask + NAPI state |
+| stats / diagnostics | hard IRQ, NAPI, softirq, ethtool | `stats_lock` (leaf spinlock) |
+| sysfs fault controls | process context | RTNL + `reset_lock` (+ `tx_lock` for stall) |
 | open/close | RTNL process context | RTNL + `reset_lock` |
 | recovery | workqueue process context | RTNL + `reset_lock` |
 
@@ -34,15 +36,20 @@ stopped and the interrupt/NAPI paths have been synchronized.
 ## Reset state machine
 
 ```text
-RUNNING -> DETACHED -> IRQ_QUIESCED -> NAPI_QUIESCED -> HW_STOPPED
-        -> DMA_FREED -> HW_RESET -> RINGS_CONFIGURED -> RUNNING
+RUNNING -> DETACHED -> IRQ_QUIESCED -> NAPI_QUIESCED -> HW_RESET
+        -> DMA_FREED -> RINGS_REALLOCATED -> RINGS_CONFIGURED -> RUNNING
 ```
 
-The watchdog and RX-refill failure only schedule work. Recovery executes in
-process context, acquires RTNL and `reset_lock`, detaches the netdev, performs a
-full down/up cycle, and reattaches only on success. Close does not synchronously
-cancel reset work while holding RTNL; doing so would deadlock against recovery
-waiting for RTNL. Device removal cancels work after `unregister_netdev` returns.
+The watchdog and RX-refill failure only schedule work. On RX refill failure,
+the driver clears `DD` on the unmapped slot and leaves device interrupts masked
+(`rx_reset_pending`) so a subsequent poll cannot re-process an unmapped
+descriptor before recovery runs. Recovery executes in process context, acquires
+RTNL and `reset_lock`, detaches the netdev, performs a full down/up cycle
+(resetting hardware before freeing DMA memory), and reattaches only on success.
+Close does not synchronously cancel reset work while holding RTNL; doing so
+would deadlock against recovery waiting for RTNL. Device removal removes sysfs
+controls before `unregister_netdev`, then cancels work after `unregister_netdev`
+returns.
 
 ## Failure cleanup
 

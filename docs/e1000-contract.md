@@ -69,7 +69,8 @@ Reset order is:
    the TX queue.
 
 Shutdown reverses externally visible activity: stop TX, mask/synchronize/free
-the interrupt, disable NAPI, stop engines, drop carrier, and free DMA resources.
+the interrupt, disable NAPI, reset the hardware to quiesce DMA engines, drop
+carrier, and free DMA resources.
 
 ## Memory-ordering rationale
 

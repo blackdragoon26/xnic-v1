@@ -37,7 +37,7 @@
 
     <main class="docs-shell" id="content">
       <section class="docs-intro">
-        <p class="label">Technical documentation · updated 9 August 2026</p>
+        <p class="label">Technical documentation · updated 28 November 2026</p>
         <h1>The implementation, evidence, and limits—without making you read the repository.</h1>
         <p class="summary">XNIC is two deliberately scoped Linux network-driver exercises: a PCI/DMA driver executed against QEMU’s Intel 82540EM-compatible NIC, and a W5500 SPI driver prepared for physical Raspberry Pi bring-up. This page separates what ran from what remains gated.</p>
       </section>
@@ -125,9 +125,9 @@ full:  next_to_use + 1 == next_to_clean  (mod ring_count)</code></pre>
           <section id="concurrency">
             <p class="eyebrow">03 · Concurrency and recovery</p>
             <h2>The interrupt/NAPI handoff</h2>
-            <p>The hard interrupt reads and acknowledges <code>ICR</code>, masks causes, and schedules NAPI. NAPI cleans TX and consumes RX only up to its budget. Interrupts stay masked while budget is exhausted. On completion, NAPI changes its state before causes are re-enabled, closing the lost-wakeup window.</p>
+            <p>The hard interrupt reads and acknowledges <code>ICR</code>, masks causes, and schedules NAPI. NAPI cleans TX and consumes RX only up to its budget. Interrupts stay masked while budget is exhausted or while an RX-refill reset is pending. On completion, NAPI changes its state before causes are re-enabled, closing the lost-wakeup window. Key TX, RX, and reset events also emit Linux kernel tracepoints (<code>xnic_tx_submit</code>, <code>xnic_rx_complete</code>, <code>xnic_reset</code>).</p>
             <div class="state-flow" aria-label="Reset state machine">
-              <span>RUNNING</span><b>→</b><span>DETACHED</span><b>→</b><span>IRQ QUIESCED</span><b>→</b><span>NAPI QUIESCED</span><b>→</b><span>DMA FREED</span><b>→</b><span>RESET</span><b>→</b><span>RUNNING</span>
+              <span>RUNNING</span><b>→</b><span>DETACHED</span><b>→</b><span>IRQ QUIESCED</span><b>→</b><span>NAPI QUIESCED</span><b>→</b><span>HW RESET</span><b>→</b><span>DMA FREED</span><b>→</b><span>REBUILT</span><b>→</b><span>RUNNING</span>
             </div>
             <div class="table-wrap">
               <table>
@@ -136,6 +136,8 @@ full:  next_to_use + 1 == next_to_clean  (mod ring_count)</code></pre>
                   <tr><td>Transmit enqueue / completion</td><td>Networking caller / NAPI softirq</td><td><code>tx_lock</code></td></tr>
                   <tr><td>Receive completion</td><td>NAPI softirq</td><td>Single NAPI instance</td></tr>
                   <tr><td>Interrupt</td><td>Hard IRQ</td><td>Mask plus NAPI state</td></tr>
+                  <tr><td>Stats / ethtool counters</td><td>IRQ, NAPI, softirq, ethtool</td><td><code>stats_lock</code> (leaf spinlock)</td></tr>
+                  <tr><td>Sysfs fault controls</td><td>Process context</td><td>RTNL plus <code>reset_lock</code></td></tr>
                   <tr><td>Open / close</td><td>Process context</td><td>RTNL plus <code>reset_lock</code></td></tr>
                   <tr><td>Recovery</td><td>Workqueue</td><td>RTNL plus <code>reset_lock</code></td></tr>
                 </tbody>
@@ -166,7 +168,7 @@ full:  next_to_use + 1 == next_to_clean  (mod ring_count)</code></pre>
                 </tbody>
               </table>
             </div>
-            <p class="source-note">The public repository retains raw logs, PCAPs, counters, environment versions, and exact commands for independent inspection.</p>
+            <p class="source-note">The public repository retains raw baseline logs (<code>20260808T080600Z</code>), PCAPs, counters, environment versions, and exact commands for independent inspection. Post-baseline hardening (kernel tracepoints, RX-refill re-entry guard, <code>stats_lock</code>, sysfs RTNL serialization, hardware reset before ring free, and W5500 IRQ/teardown fixes) is compile- and <code>sparse C=2</code>-verified in CI across Linux 6.8, 6.11, and 7.0 pending the next QEMU runtime re-run.</p>
           </section>
 
           <section id="debugging">

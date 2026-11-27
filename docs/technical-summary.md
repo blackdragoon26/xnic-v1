@@ -23,10 +23,12 @@ a replacement buffer before returning the descriptor through `RDT`.
 
 The interrupt handler acknowledges `ICR`, masks causes, and schedules NAPI.
 NAPI owns RX processing while scheduled, enforces budget, cleans TX, and only
-re-enables interrupts after successful completion. Watchdog and RX-refill
-failure schedule process-context recovery. Recovery takes RTNL plus
-`reset_lock`, detaches the netdev, synchronizes/free IRQ, disables NAPI, frees
-DMA ownership, resets/rebuilds, and reattaches on success.
+re-enables interrupts after successful completion when no RX refill reset is
+pending. Watchdog and RX-refill failure schedule process-context recovery.
+Recovery takes RTNL plus `reset_lock`, detaches the netdev, synchronizes/frees
+the IRQ, disables NAPI, resets hardware before freeing DMA ownership, rebuilds
+rings, and reattaches on success. Key TX, RX, and reset transitions emit Linux
+`TRACE_EVENT` tracepoints (`xnic_tx_submit`, `xnic_rx_complete`, `xnic_reset`).
 
 ## Verified results
 

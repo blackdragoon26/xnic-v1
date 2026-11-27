@@ -104,6 +104,22 @@ The fix builds with GCC and sparse against ARM64 Linux 6.8, and CI compiles it
 against x86-64 Linux 6.17 headers. Header compatibility does not substitute for
 executing both MSI and INTx fallback paths on physical hardware.
 
+## Design-review finding: RTNL/work cancellation deadlock
+
+During static concurrency review, `ndo_stop` originally called
+`cancel_work_sync(reset_work)` while network lifecycle operations normally hold
+RTNL. The reset worker acquires RTNL before recovery. If queued recovery were
+waiting for RTNL, close would wait for the worker while holding the lock the
+worker required.
+
+The initial assumption was that synchronously cancelling recovery in close was
+the safest way to protect freed rings. Lock-order analysis rejected that
+assumption. `ndo_stop` now performs the serialized down path without cancelling
+work. A later worker observes `!netif_running()` under RTNL and exits. Removal
+cancels work only after `unregister_netdev` completes. This is a design-review
+finding; it must not be presented as a runtime-reproduced bug unless a lockdep
+trace is captured.
+
 ## Entry template
 
 ### Symptom and minimal reproduction
@@ -141,19 +157,3 @@ Give a deterministic test and its expected signal.
 ### Remaining limitations
 
 State what the test does not establish.
-
-## Design-review finding: RTNL/work cancellation deadlock
-
-During static concurrency review, `ndo_stop` originally called
-`cancel_work_sync(reset_work)` while network lifecycle operations normally hold
-RTNL. The reset worker acquires RTNL before recovery. If queued recovery were
-waiting for RTNL, close would wait for the worker while holding the lock the
-worker required.
-
-The initial assumption was that synchronously cancelling recovery in close was
-the safest way to protect freed rings. Lock-order analysis rejected that
-assumption. `ndo_stop` now performs the serialized down path without cancelling
-work. A later worker observes `!netif_running()` under RTNL and exits. Removal
-cancels work only after `unregister_netdev` completes. This is a design-review
-finding; it must not be presented as a runtime-reproduced bug unless a lockdep
-trace is captured.

@@ -155,8 +155,9 @@ real-NIC DPDK performance, ENA execution, or RDMA operation.
    commit and evidence manifest.
 
 Contributions that preserve the device-contract and evidence-first approach are
-welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Source is distributed under
-GPL-2.0-only; see [`LICENSE`](LICENSE).
+welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Kernel modules and harness
+sources are distributed under `GPL-2.0-only` (see [`LICENSE`](LICENSE)); the
+standalone DPDK forwarder in [`dpdk/`](dpdk/) is `BSD-3-Clause`.
 
 See the [website documentation](https://xnic-v1.vercel.app/docs) for the
 readable walkthrough and the repository evidence for raw artifacts.
