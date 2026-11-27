@@ -20,6 +20,8 @@
 #include <linux/workqueue.h>
 
 #include "xnic_e1000.h"
+#define CREATE_TRACE_POINTS
+#include "xnic_trace.h"
 
 struct xnic_tx_buffer {
 	struct sk_buff *skb;
@@ -58,6 +60,7 @@ struct xnic_adapter {
 	struct mutex reset_lock;
 	struct work_struct reset_work;
 	spinlock_t tx_lock;
+	spinlock_t stats_lock;
 
 	struct xnic_tx_desc *tx_desc;
 	dma_addr_t tx_desc_dma;
@@ -75,11 +78,30 @@ struct xnic_adapter {
 	int irq;
 	bool irq_requested;
 	bool resetting;
+	bool rx_reset_pending;
 	bool tx_stalled;
 	atomic_t rx_malformed_mode;
 	struct rtnl_link_stats64 stats;
 	struct xnic_diag_stats diag;
 };
+
+static void xnic_diag_inc(struct xnic_adapter *adapter, u64 *counter)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&adapter->stats_lock, flags);
+	(*counter)++;
+	spin_unlock_irqrestore(&adapter->stats_lock, flags);
+}
+
+static void xnic_stat_add(struct xnic_adapter *adapter, u64 *counter, u64 value)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&adapter->stats_lock, flags);
+	*counter += value;
+	spin_unlock_irqrestore(&adapter->stats_lock, flags);
+}
 
 static unsigned int ring_count = XNIC_DEFAULT_RING_COUNT;
 module_param(ring_count, uint, 0444);
@@ -126,7 +148,7 @@ static void xnic_irq_enable(struct xnic_adapter *adapter)
 	xnic_flush(adapter);
 }
 
-static int xnic_hw_reset(struct xnic_adapter *adapter)
+static int xnic_hw_reset(struct xnic_adapter *adapter, bool count_reset)
 {
 	u32 ctrl;
 	unsigned int elapsed;
@@ -152,7 +174,8 @@ static int xnic_hw_reset(struct xnic_adapter *adapter)
 	xnic_irq_disable(adapter);
 	(void)xnic_rd32(adapter, XNIC_REG_ICR);
 	xnic_wr32(adapter, XNIC_REG_ITR, 0);
-	adapter->diag.resets++;
+	if (count_reset)
+		xnic_diag_inc(adapter, &adapter->diag.resets);
 	return 0;
 }
 
@@ -278,7 +301,7 @@ static int xnic_refill_rx_slot(struct xnic_adapter *adapter, u16 index,
 		if (!remaining) {
 			/* One-shot injection: recovery must rebuild the ring. */
 			WRITE_ONCE(fail_rx_alloc_after, -1);
-			adapter->diag.rx_alloc_failures++;
+			xnic_diag_inc(adapter, &adapter->diag.rx_alloc_failures);
 			return -ENOMEM;
 		}
 		WRITE_ONCE(fail_rx_alloc_after, remaining - 1);
@@ -286,7 +309,7 @@ static int xnic_refill_rx_slot(struct xnic_adapter *adapter, u16 index,
 	skb = __netdev_alloc_skb(adapter->netdev,
 				 XNIC_RX_BUF_SIZE + NET_IP_ALIGN, gfp);
 	if (!skb) {
-		adapter->diag.rx_alloc_failures++;
+		xnic_diag_inc(adapter, &adapter->diag.rx_alloc_failures);
 		return -ENOMEM;
 	}
 	skb_reserve(skb, NET_IP_ALIGN);
@@ -294,7 +317,7 @@ static int xnic_refill_rx_slot(struct xnic_adapter *adapter, u16 index,
 			     XNIC_RX_BUF_SIZE, DMA_FROM_DEVICE);
 	if (dma_mapping_error(&adapter->pdev->dev, dma)) {
 		dev_kfree_skb_any(skb);
-		adapter->diag.rx_dma_errors++;
+		xnic_diag_inc(adapter, &adapter->diag.rx_dma_errors);
 		return -EIO;
 	}
 	buffer->skb = skb;
@@ -364,6 +387,7 @@ static void xnic_configure_rings(struct xnic_adapter *adapter)
 	xnic_wr32(adapter, XNIC_REG_RDLEN,
 		  sizeof(*adapter->rx_desc) * adapter->rx_count);
 	xnic_wr32(adapter, XNIC_REG_RDH, 0);
+	dma_wmb();
 	xnic_wr32(adapter, XNIC_REG_RDT, adapter->rx_count - 1);
 
 	xnic_program_mac(adapter);
@@ -401,8 +425,8 @@ static int xnic_clean_tx(struct xnic_adapter *adapter)
 		dma_rmb();
 		dma_unmap_single(&adapter->pdev->dev, buffer->dma, buffer->len,
 				 DMA_TO_DEVICE);
-		adapter->stats.tx_packets++;
-		adapter->stats.tx_bytes += buffer->len;
+		xnic_stat_add(adapter, &adapter->stats.tx_packets, 1);
+		xnic_stat_add(adapter, &adapter->stats.tx_bytes, buffer->len);
 		dev_consume_skb_any(buffer->skb);
 		buffer->skb = NULL;
 		desc->status = 0;
@@ -427,14 +451,19 @@ static int xnic_clean_rx(struct xnic_adapter *adapter, int budget)
 		struct xnic_rx_buffer *buffer = &adapter->rx_buf[index];
 		struct sk_buff *skb;
 		u16 length;
+		u8 status;
 
-		if (!(READ_ONCE(desc->status) & XNIC_RXD_STAT_DD))
+		status = READ_ONCE(desc->status);
+		if (!(status & XNIC_RXD_STAT_DD))
 			break;
 		dma_rmb();
+		if (unlikely(!buffer->skb))
+			break;
 		length = le16_to_cpu(desc->length);
 		switch (atomic_xchg(&adapter->rx_malformed_mode, 0)) {
 		case 1:
 			desc->status &= ~XNIC_RXD_STAT_EOP;
+			status = desc->status;
 			break;
 		case 2:
 			desc->errors = 1;
@@ -445,32 +474,45 @@ static int xnic_clean_rx(struct xnic_adapter *adapter, int budget)
 		default:
 			break;
 		}
+		trace_xnic_rx_complete(adapter->netdev->name, index, length,
+				       status, desc->errors);
 		dma_unmap_single(&adapter->pdev->dev, buffer->dma,
 				 XNIC_RX_BUF_SIZE, DMA_FROM_DEVICE);
 		skb = buffer->skb;
 		buffer->skb = NULL;
 
-		if (!(desc->status & XNIC_RXD_STAT_EOP)) {
-			adapter->diag.rx_non_eop++;
-			adapter->stats.rx_dropped++;
+		if (!(status & XNIC_RXD_STAT_EOP)) {
+			xnic_diag_inc(adapter, &adapter->diag.rx_non_eop);
+			xnic_stat_add(adapter, &adapter->stats.rx_dropped, 1);
 			dev_kfree_skb_any(skb);
 		} else if (desc->errors || length < ETH_HLEN ||
 			   length > XNIC_RX_BUF_SIZE) {
-			adapter->diag.rx_descriptor_errors++;
-			adapter->stats.rx_errors++;
+			xnic_diag_inc(adapter,
+				      &adapter->diag.rx_descriptor_errors);
+			xnic_stat_add(adapter, &adapter->stats.rx_errors, 1);
 			dev_kfree_skb_any(skb);
 		} else {
 			skb_put(skb, length);
 			skb->protocol = eth_type_trans(skb, adapter->netdev);
 			skb->ip_summed = CHECKSUM_NONE;
 			napi_gro_receive(&adapter->napi, skb);
-			adapter->stats.rx_packets++;
-			adapter->stats.rx_bytes += length;
+			xnic_stat_add(adapter, &adapter->stats.rx_packets, 1);
+			xnic_stat_add(adapter, &adapter->stats.rx_bytes,
+				      length);
 		}
 
 		if (xnic_refill_rx_slot(adapter, index, GFP_ATOMIC)) {
-			/* Keep the descriptor unavailable; recovery work rebuilds rings. */
+			/*
+			 * Clear DD so a subsequent poll cannot re-process this
+			 * unmapped slot, and keep IRQs masked until reset_work
+			 * rebuilds the rings.
+			 */
 			desc->buffer_addr = 0;
+			desc->status = 0;
+			buffer->dma = 0;
+			WRITE_ONCE(adapter->rx_reset_pending, true);
+			trace_xnic_reset(adapter->netdev->name,
+					 XNIC_RESET_RX_ALLOC);
 			schedule_work(&adapter->reset_work);
 			break;
 		}
@@ -479,7 +521,7 @@ static int xnic_clean_rx(struct xnic_adapter *adapter, int budget)
 		adapter->rx_next_to_clean = xnic_ring_next(index,
 							adapter->rx_count);
 		if (!adapter->rx_next_to_clean)
-			adapter->diag.rx_ring_wraps++;
+			xnic_diag_inc(adapter, &adapter->diag.rx_ring_wraps);
 		work_done++;
 	}
 	return work_done;
@@ -491,7 +533,7 @@ static int xnic_poll(struct napi_struct *napi, int budget)
 						    napi);
 	int work_done;
 
-	adapter->diag.napi_polls++;
+	xnic_diag_inc(adapter, &adapter->diag.napi_polls);
 	xnic_clean_tx(adapter);
 	/* The networking core may invoke a TX-only poll with budget zero. In that
 	 * mode RX work and napi_complete_done() are both forbidden.
@@ -500,10 +542,11 @@ static int xnic_poll(struct napi_struct *napi, int budget)
 		return 0;
 	work_done = xnic_clean_rx(adapter, budget);
 	if (work_done == budget) {
-		adapter->diag.napi_budget_exhausted++;
+		xnic_diag_inc(adapter, &adapter->diag.napi_budget_exhausted);
 		return budget;
 	}
-	if (napi_complete_done(napi, work_done)) {
+	if (napi_complete_done(napi, work_done) &&
+	    !READ_ONCE(adapter->rx_reset_pending)) {
 		/* IMS is set-only: enabling after completion closes the lost-wakeup
 		 * window because a newly asserted cause generates another interrupt.
 		 */
@@ -520,12 +563,12 @@ static irqreturn_t xnic_interrupt(int irq, void *data)
 
 	(void)irq;
 	if (!cause || cause == 0xffffffff) {
-		adapter->diag.spurious_interrupts++;
+		xnic_diag_inc(adapter, &adapter->diag.spurious_interrupts);
 		return IRQ_NONE;
 	}
-	adapter->diag.interrupts++;
+	xnic_diag_inc(adapter, &adapter->diag.interrupts);
 	if (cause & XNIC_ICR_LSC) {
-		adapter->diag.link_changes++;
+		xnic_diag_inc(adapter, &adapter->diag.link_changes);
 		if (xnic_rd32(adapter, XNIC_REG_STATUS) & XNIC_STATUS_LU)
 			netif_carrier_on(netdev);
 		else
@@ -549,12 +592,12 @@ static netdev_tx_t xnic_start_xmit(struct sk_buff *skb,
 	u16 index;
 
 	if (unlikely(skb_is_nonlinear(skb)) && skb_linearize(skb)) {
-		adapter->stats.tx_dropped++;
+		xnic_stat_add(adapter, &adapter->stats.tx_dropped, 1);
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
 	}
 	if (unlikely(skb->len > ETH_FRAME_LEN)) {
-		adapter->stats.tx_dropped++;
+		xnic_stat_add(adapter, &adapter->stats.tx_dropped, 1);
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
 	}
@@ -562,7 +605,7 @@ static netdev_tx_t xnic_start_xmit(struct sk_buff *skb,
 	spin_lock_irqsave(&adapter->tx_lock, flags);
 	if (!xnic_tx_unused(adapter)) {
 		netif_stop_queue(netdev);
-		adapter->diag.tx_ring_full++;
+		xnic_diag_inc(adapter, &adapter->diag.tx_ring_full);
 		spin_unlock_irqrestore(&adapter->tx_lock, flags);
 		return NETDEV_TX_BUSY;
 	}
@@ -570,8 +613,8 @@ static netdev_tx_t xnic_start_xmit(struct sk_buff *skb,
 	dma = dma_map_single(&adapter->pdev->dev, skb->data, skb->len,
 			     DMA_TO_DEVICE);
 	if (dma_mapping_error(&adapter->pdev->dev, dma)) {
-		adapter->diag.tx_dma_errors++;
-		adapter->stats.tx_dropped++;
+		xnic_diag_inc(adapter, &adapter->diag.tx_dma_errors);
+		xnic_stat_add(adapter, &adapter->stats.tx_dropped, 1);
 		spin_unlock_irqrestore(&adapter->tx_lock, flags);
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
@@ -589,12 +632,14 @@ static netdev_tx_t xnic_start_xmit(struct sk_buff *skb,
 	dma_wmb();
 	adapter->tx_next_to_use = xnic_ring_next(index, adapter->tx_count);
 	if (!adapter->tx_next_to_use)
-		adapter->diag.tx_ring_wraps++;
+		xnic_diag_inc(adapter, &adapter->diag.tx_ring_wraps);
 	if (!adapter->tx_stalled)
 		xnic_wr32(adapter, XNIC_REG_TDT, adapter->tx_next_to_use);
+	trace_xnic_tx_submit(netdev->name, index, skb->len,
+			     xnic_tx_unused(adapter));
 	netif_trans_update(netdev);
 	if (!xnic_tx_unused(adapter)) {
-		adapter->diag.tx_ring_full++;
+		xnic_diag_inc(adapter, &adapter->diag.tx_ring_full);
 		netif_stop_queue(netdev);
 	}
 	spin_unlock_irqrestore(&adapter->tx_lock, flags);
@@ -609,7 +654,8 @@ static int xnic_up(struct xnic_adapter *adapter)
 	if (err)
 		return err;
 	adapter->tx_stalled = false;
-	err = xnic_hw_reset(adapter);
+	WRITE_ONCE(adapter->rx_reset_pending, false);
+	err = xnic_hw_reset(adapter, true);
 	if (err)
 		goto err_rings;
 	xnic_configure_rings(adapter);
@@ -645,9 +691,8 @@ static void xnic_down(struct xnic_adapter *adapter)
 		adapter->irq_requested = false;
 	}
 	napi_disable(&adapter->napi);
-	xnic_wr32(adapter, XNIC_REG_RCTL, 0);
-	xnic_wr32(adapter, XNIC_REG_TCTL, 0);
-	xnic_flush(adapter);
+	/* Quiesce hardware DMA engines completely before releasing ring memory. */
+	(void)xnic_hw_reset(adapter, false);
 	netif_carrier_off(adapter->netdev);
 	xnic_free_rings(adapter);
 }
@@ -704,7 +749,8 @@ static void xnic_tx_timeout(struct net_device *netdev, unsigned int txqueue)
 	struct xnic_adapter *adapter = netdev_priv(netdev);
 
 	(void)txqueue;
-	adapter->diag.tx_timeouts++;
+	xnic_diag_inc(adapter, &adapter->diag.tx_timeouts);
+	trace_xnic_reset(netdev->name, XNIC_RESET_TX_TIMEOUT);
 	netdev_warn(netdev, "TX timeout; scheduling serialized reset\n");
 	schedule_work(&adapter->reset_work);
 }
@@ -713,8 +759,11 @@ static void xnic_get_stats64(struct net_device *netdev,
 			     struct rtnl_link_stats64 *stats)
 {
 	struct xnic_adapter *adapter = netdev_priv(netdev);
+	unsigned long flags;
 
+	spin_lock_irqsave(&adapter->stats_lock, flags);
 	*stats = adapter->stats;
+	spin_unlock_irqrestore(&adapter->stats_lock, flags);
 }
 
 static const struct net_device_ops xnic_netdev_ops = {
@@ -746,8 +795,9 @@ static void xnic_get_drvinfo(struct net_device *netdev,
 static u32 xnic_get_link(struct net_device *netdev)
 {
 	struct xnic_adapter *adapter = netdev_priv(netdev);
+	u32 status = xnic_rd32(adapter, XNIC_REG_STATUS);
 
-	return !!(xnic_rd32(adapter, XNIC_REG_STATUS) & XNIC_STATUS_LU);
+	return status != 0xffffffff && (status & XNIC_STATUS_LU);
 }
 
 static void xnic_get_ringparam(struct net_device *netdev,
@@ -782,12 +832,28 @@ static void xnic_get_ethtool_stats(struct net_device *netdev,
 				   struct ethtool_stats *stats, u64 *data)
 {
 	struct xnic_adapter *adapter = netdev_priv(netdev);
-	const u64 *values = (const u64 *)&adapter->diag;
-	unsigned int i;
+	unsigned long flags;
 
 	(void)stats;
-	for (i = 0; i < ARRAY_SIZE(xnic_stat_names); i++)
-		data[i] = values[i];
+	static_assert(sizeof(struct xnic_diag_stats) ==
+		      sizeof(u64) * ARRAY_SIZE(xnic_stat_names));
+	spin_lock_irqsave(&adapter->stats_lock, flags);
+	data[0] = adapter->diag.interrupts;
+	data[1] = adapter->diag.spurious_interrupts;
+	data[2] = adapter->diag.napi_polls;
+	data[3] = adapter->diag.napi_budget_exhausted;
+	data[4] = adapter->diag.tx_ring_full;
+	data[5] = adapter->diag.tx_ring_wraps;
+	data[6] = adapter->diag.rx_ring_wraps;
+	data[7] = adapter->diag.tx_dma_errors;
+	data[8] = adapter->diag.rx_alloc_failures;
+	data[9] = adapter->diag.rx_dma_errors;
+	data[10] = adapter->diag.rx_non_eop;
+	data[11] = adapter->diag.rx_descriptor_errors;
+	data[12] = adapter->diag.resets;
+	data[13] = adapter->diag.tx_timeouts;
+	data[14] = adapter->diag.link_changes;
+	spin_unlock_irqrestore(&adapter->stats_lock, flags);
 }
 
 static const struct ethtool_ops xnic_ethtool_ops = {
@@ -824,9 +890,14 @@ static ssize_t xnic_reset_store(struct device *dev,
 	if (!netdev)
 		return -ENODEV;
 	adapter = netdev_priv(netdev);
-	if (!netif_running(netdev))
+	rtnl_lock();
+	if (!netif_running(netdev)) {
+		rtnl_unlock();
 		return -ENETDOWN;
+	}
+	trace_xnic_reset(netdev->name, XNIC_RESET_SYSFS);
 	schedule_work(&adapter->reset_work);
+	rtnl_unlock();
 	return count;
 }
 static DEVICE_ATTR_WO(xnic_reset);
@@ -849,9 +920,14 @@ static ssize_t xnic_tx_stall_store(struct device *dev,
 	if (!netdev)
 		return -ENODEV;
 	adapter = netdev_priv(netdev);
-	if (!netif_running(netdev))
-		return -ENETDOWN;
 
+	rtnl_lock();
+	mutex_lock(&adapter->reset_lock);
+	if (!netif_running(netdev)) {
+		mutex_unlock(&adapter->reset_lock);
+		rtnl_unlock();
+		return -ENETDOWN;
+	}
 	spin_lock_irqsave(&adapter->tx_lock, flags);
 	adapter->tx_stalled = stall;
 	if (!stall && adapter->tx_desc) {
@@ -859,6 +935,8 @@ static ssize_t xnic_tx_stall_store(struct device *dev,
 		xnic_wr32(adapter, XNIC_REG_TDT, adapter->tx_next_to_use);
 	}
 	spin_unlock_irqrestore(&adapter->tx_lock, flags);
+	mutex_unlock(&adapter->reset_lock);
+	rtnl_unlock();
 	return count;
 }
 static DEVICE_ATTR_WO(xnic_tx_stall);
@@ -882,9 +960,13 @@ static ssize_t xnic_rx_malformed_store(struct device *dev,
 	if (!netdev)
 		return -ENODEV;
 	adapter = netdev_priv(netdev);
-	if (!netif_running(netdev))
+	rtnl_lock();
+	if (!netif_running(netdev)) {
+		rtnl_unlock();
 		return -ENETDOWN;
+	}
 	atomic_set(&adapter->rx_malformed_mode, mode);
+	rtnl_unlock();
 	return count;
 }
 static DEVICE_ATTR_WO(xnic_rx_malformed);
@@ -937,6 +1019,7 @@ static int xnic_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	adapter->rx_count = ring_count;
 	mutex_init(&adapter->reset_lock);
 	spin_lock_init(&adapter->tx_lock);
+	spin_lock_init(&adapter->stats_lock);
 	atomic_set(&adapter->rx_malformed_mode, 0);
 	INIT_WORK(&adapter->reset_work, xnic_reset_work);
 	adapter->hw_addr = pci_iomap(pdev, 0, 0);
@@ -956,7 +1039,7 @@ static int xnic_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		err = -EIO;
 		goto err_vectors;
 	}
-	err = xnic_hw_reset(adapter);
+	err = xnic_hw_reset(adapter, true);
 	if (err)
 		goto err_vectors;
 	err = xnic_read_mac(adapter, mac);
@@ -1027,7 +1110,7 @@ static void xnic_remove(struct pci_dev *pdev)
 	unregister_netdev(netdev);
 	cancel_work_sync(&adapter->reset_work);
 	netif_napi_del(&adapter->napi);
-	xnic_hw_reset(adapter);
+	(void)xnic_hw_reset(adapter, false);
 	pci_free_irq_vectors(pdev);
 	pci_iounmap(pdev, adapter->hw_addr);
 	pci_release_mem_regions(pdev);

@@ -641,8 +641,12 @@ static netdev_tx_t xw5_start_xmit(struct sk_buff *skb,
 {
 	struct xw5_priv *priv = netdev_priv(netdev);
 
-	if (unlikely(READ_ONCE(priv->stopping)))
-		return NETDEV_TX_BUSY;
+	if (unlikely(READ_ONCE(priv->stopping))) {
+		netif_stop_queue(netdev);
+		xw5_net_add(priv, &priv->net_stats.tx_dropped, 1);
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
 	if (unlikely(skb->len > ETH_FRAME_LEN)) {
 		xw5_net_add(priv, &priv->net_stats.tx_dropped, 1);
 		dev_kfree_skb_any(skb);
@@ -719,6 +723,8 @@ static void xw5_tx_timeout(struct net_device *netdev, unsigned int txqueue)
 {
 	struct xw5_priv *priv = netdev_priv(netdev);
 
+	if (READ_ONCE(priv->stopping))
+		return;
 	xw5_net_add(priv, &priv->net_stats.tx_errors, 1);
 	schedule_work(&priv->reset_work);
 }
@@ -882,20 +888,20 @@ static int xw5_probe(struct spi_device *spi)
 	netdev->flags |= IFF_MULTICAST;
 	netif_carrier_off(netdev);
 
-	ret = devm_request_threaded_irq(&spi->dev, spi->irq, NULL,
-					xw5_irq_thread,
-					IRQF_ONESHOT | IRQF_TRIGGER_LOW,
-					dev_name(&spi->dev), netdev);
+	ret = request_threaded_irq(spi->irq, NULL,
+				   xw5_irq_thread,
+				   IRQF_ONESHOT | IRQF_TRIGGER_LOW |
+				   IRQF_NO_AUTOEN,
+				   dev_name(&spi->dev), netdev);
 	if (ret) {
 		ret = dev_err_probe(&spi->dev, ret, "IRQ request failed\n");
 		goto free_netdev;
 	}
-	disable_irq(spi->irq);
 
 	spi_set_drvdata(spi, netdev);
 	ret = register_netdev(netdev);
 	if (ret)
-		goto free_netdev;
+		goto free_irq;
 
 	ret = device_create_file(&spi->dev, &dev_attr_force_reset);
 	if (ret)
@@ -907,6 +913,8 @@ static int xw5_probe(struct spi_device *spi)
 
 unregister_netdev:
 	unregister_netdev(netdev);
+free_irq:
+	free_irq(spi->irq, netdev);
 free_netdev:
 	spi_set_drvdata(spi, NULL);
 	free_netdev(netdev);
@@ -920,12 +928,13 @@ static void xw5_remove(struct spi_device *spi)
 
 	device_remove_file(&spi->dev, &dev_attr_force_reset);
 	WRITE_ONCE(priv->stopping, true);
-	cancel_work_sync(&priv->reset_work);
 	unregister_netdev(netdev);
+	cancel_work_sync(&priv->reset_work);
 	cancel_work_sync(&priv->tx_work);
 	cancel_delayed_work_sync(&priv->link_work);
 	cancel_delayed_work_sync(&priv->rx_retry_work);
 	xw5_drop_tx_queue(priv);
+	free_irq(spi->irq, netdev);
 	spi_set_drvdata(spi, NULL);
 	free_netdev(netdev);
 }

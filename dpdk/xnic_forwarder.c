@@ -132,8 +132,12 @@ int main(int argc, char **argv)
 		rte_exit(EXIT_FAILURE, "port start failed: %d\n", result);
 	rte_eth_promiscuous_enable(port);
 
-	signal(SIGINT, handle_signal);
-	signal(SIGTERM, handle_signal);
+	struct sigaction sa = {0};
+
+	sa.sa_handler = handle_signal;
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGINT, &sa, NULL) || sigaction(SIGTERM, &sa, NULL))
+		rte_exit(EXIT_FAILURE, "signal handler setup failed\n");
 	printf("xnic-forwarder port=%u idle_limit=%u\n", port, idle_limit);
 	while (!force_quit && (!idle_limit || idle_polls < idle_limit)) {
 		uint16_t received;

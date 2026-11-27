@@ -99,4 +99,10 @@ struct xnic_rx_desc {
 	__le16 special;
 } __packed;
 
+enum xnic_reset_reason {
+	XNIC_RESET_SYSFS = 0,
+	XNIC_RESET_RX_ALLOC = 1,
+	XNIC_RESET_TX_TIMEOUT = 2,
+};
+
 #endif

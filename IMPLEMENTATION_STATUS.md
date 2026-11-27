@@ -61,3 +61,19 @@ Implemented but not physically validated:
 Physical hardware is not connected. There is no W5500 runtime, electrical,
 scope, logic-analyzer, board-lifecycle, or traffic claim yet. The Clang attempt
 hits the same GCC-configured Ubuntu external-header flags recorded above.
+
+## Post-baseline hardening (compile/CI-verified, pending next QEMU re-run)
+
+- added real Linux `TRACE_EVENT` tracepoints (`xnic_tx_submit`,
+  `xnic_rx_complete`, `xnic_reset`) in `driver/xnic_trace.h`
+- hardened `xnic_clean_rx()` / `xnic_poll()` against RX-refill-failure
+  re-entry (clears `DD`, masks IRQs until reset completes, guards `skb`)
+- synchronized `stats`/`diag` counters under `stats_lock` with `static_assert`
+  layout verification, serialized sysfs fault-injection writes under RTNL +
+  `reset_lock`, quiesced hardware via `xnic_hw_reset()` before freeing rings in
+  `xnic_down()`, and rejected `0xffffffff` in `xnic_get_link()`
+- hardened `xnic_w5500.c` with `IRQF_NO_AUTOEN`, explicit `request_threaded_irq`
+  / `free_irq` lifetime ordering before `free_netdev()`, `cancel_work_sync`
+  after `unregister_netdev()`, and non-spinning TX drop during teardown
+- upgraded `dpdk/xnic_forwarder.c` to `sigaction()` and replaced `LICENSE` with
+  full GNU GPL-2.0 text for clean license detection
