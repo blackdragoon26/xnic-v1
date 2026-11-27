@@ -7,7 +7,16 @@ set -eu
 # kernel tracepoints, reset recovery, and RX-allocation-failure recovery.
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-KVER=${KVER:-$(find /lib/modules -maxdepth 1 -mindepth 1 -type d -printf '%f\n' | sort | tail -1)}
+if [ -z "${KVER:-}" ]; then
+	for img in /boot/vmlinuz-*-generic; do
+		[ -r "$img" ] || continue
+		cand=${img#/boot/vmlinuz-}
+		if [ -d "/lib/modules/$cand/build" ]; then
+			KVER=$cand
+		fi
+	done
+fi
+[ -n "${KVER:-}" ] || { echo "No matching /boot/vmlinuz-*-generic + /lib/modules/<ver>/build found" >&2; exit 1; }
 KDIR=${KDIR:-/lib/modules/$KVER/build}
 VMLINUZ=${VMLINUZ:-/boot/vmlinuz-$KVER}
 
@@ -28,7 +37,7 @@ mkdir -p "$INITRD_DIR/bin" "$INITRD_DIR/sbin" "$INITRD_DIR/usr/bin" \
 BUSYBOX=$(command -v busybox)
 cp "$BUSYBOX" "$INITRD_DIR/bin/busybox"
 for cmd in sh mount mkdir ls cat echo grep awk sed head tail sleep ping ip \
-	insmod rmmod modprobe dmesg poweroff nc tr wc; do
+	insmod rmmod modprobe dmesg poweroff nc tr wc basename dirname; do
 	ln -sf busybox "$INITRD_DIR/bin/$cmd"
 done
 
