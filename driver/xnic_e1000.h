@@ -63,6 +63,7 @@
 
 #define XNIC_TXD_CMD_EOP    BIT(0)
 #define XNIC_TXD_CMD_IFCS   BIT(1)
+#define XNIC_TXD_CMD_IC     BIT(2)
 #define XNIC_TXD_CMD_RS     BIT(3)
 #define XNIC_TXD_STAT_DD    BIT(0)
 #define XNIC_RXD_STAT_DD    BIT(0)
@@ -75,10 +76,12 @@
 #define XNIC_EERD_DATA_SHIFT 16
 
 #define XNIC_DEFAULT_RING_COUNT 64U
-#define XNIC_MIN_RING_COUNT 16U
+#define XNIC_MIN_RING_COUNT 32U
 #define XNIC_MAX_RING_COUNT 256U
 #define XNIC_RX_BUF_SIZE    2048U
 #define XNIC_RESET_TIMEOUT_US 20000U
+#define XNIC_REGS_VERSION   1U
+#define XNIC_REGS_COUNT     19U
 
 struct xnic_tx_desc {
 	__le64 buffer_addr;

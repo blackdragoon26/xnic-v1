@@ -75,7 +75,7 @@
               <div><strong>QEMU e1000</strong><span>8086:100e device model</span></div>
             </div>
             <h3>Deliberate scope</h3>
-            <p>One RX ring, one TX ring, 64 descriptors by default, no jumbo frames, offloads, multiqueue, RSS, MSI-X, SR-IOV, or production-family compatibility. Small scope makes ownership and recovery defensible rather than hidden behind features.</p>
+            <p>One RX ring, one TX ring, 64 descriptors by default (32–256 configurable), with scatter-gather TX (<code>NETIF_F_SG</code>), legacy TX checksum offload (<code>NETIF_F_HW_CSUM</code>), BQL, lockless <code>u64_stats_sync</code> counters, kernel tracepoints, and <code>ethtool -d</code> BAR0 dumps. Jumbo frames, TSO/GSO, RX checksum offloads, multiqueue, RSS, MSI-X, SR-IOV, and production-family compatibility remain deliberately excluded.</p>
           </section>
 
           <section id="device-contract">
@@ -136,7 +136,8 @@ full:  next_to_use + 1 == next_to_clean  (mod ring_count)</code></pre>
                   <tr><td>Transmit enqueue / completion</td><td>Networking caller / NAPI softirq</td><td><code>tx_lock</code></td></tr>
                   <tr><td>Receive completion</td><td>NAPI softirq</td><td>Single NAPI instance</td></tr>
                   <tr><td>Interrupt</td><td>Hard IRQ</td><td>Mask plus NAPI state</td></tr>
-                  <tr><td>Stats / ethtool counters</td><td>IRQ, NAPI, softirq, ethtool</td><td><code>stats_lock</code> (leaf spinlock)</td></tr>
+                  <tr><td>Stats / ethtool counters</td><td>IRQ, NAPI, softirq, ethtool</td><td>Lockless <code>u64_stats_sync</code> + <code>atomic64_t</code></td></tr>
+                  <tr><td>BQL byte accounting</td><td>TX enqueue / completion / down</td><td><code>tx_lock</code> + <code>netdev_reset_queue()</code></td></tr>
                   <tr><td>Sysfs fault controls</td><td>Process context</td><td>RTNL plus <code>reset_lock</code></td></tr>
                   <tr><td>Open / close</td><td>Process context</td><td>RTNL plus <code>reset_lock</code></td></tr>
                   <tr><td>Recovery</td><td>Workqueue</td><td>RTNL plus <code>reset_lock</code></td></tr>
@@ -168,7 +169,7 @@ full:  next_to_use + 1 == next_to_clean  (mod ring_count)</code></pre>
                 </tbody>
               </table>
             </div>
-            <p class="source-note">The public repository retains raw baseline logs (<code>20260808T080600Z</code>), PCAPs, counters, environment versions, and exact commands for independent inspection. Post-baseline hardening (kernel tracepoints, RX-refill re-entry guard, <code>stats_lock</code>, sysfs RTNL serialization, hardware reset before ring free, and W5500 IRQ/teardown fixes) is compile- and <code>sparse C=2</code>-verified in CI across Linux 6.8, 6.11, and 7.0 pending the next QEMU runtime re-run.</p>
+            <p class="source-note">The public repository retains raw ARM64 HVF baseline logs (<code>20260808T080600Z</code>), PCAPs, counters, and exact commands for independent inspection. Every commit also runs automated x86-64 QEMU runtime verification in GitHub Actions CI (<code>scripts/ci/qemu-runtime-test.sh</code>) covering <code>NETIF_F_SG</code>/checksum offload, BQL, <code>ethtool -d</code>, live kernel tracepoints, sysfs reset, and RX-allocation-failure recovery alongside GCC and <code>sparse C=2</code> checks.</p>
           </section>
 
           <section id="debugging">

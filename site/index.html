@@ -98,10 +98,10 @@
         <h2>What I implemented</h2>
         <ul class="checklist">
           <li><strong>Device setup:</strong> PCI discovery, BAR0 register mapping, reset, MAC-address discovery, and clean removal.</li>
-          <li><strong>Packet movement:</strong> one transmit ring and one receive ring with DMA buffer ownership.</li>
-          <li><strong>Traffic handling:</strong> interrupts, NAPI receive polling, queue stop/wake, and completion cleanup.</li>
+          <li><strong>Packet movement:</strong> one transmit ring and one receive ring with DMA buffer ownership, scatter-gather TX (<code>NETIF_F_SG</code>), legacy TX checksum offload, and Byte Queue Limits (BQL).</li>
+          <li><strong>Traffic handling:</strong> interrupts, NAPI receive polling, lockless <code>u64_stats_sync</code> counters, queue stop/wake, and <code>eop_index</code> completion cleanup.</li>
           <li><strong>Recovery:</strong> serialized timeout and reset handling while traffic or teardown is in progress.</li>
-          <li><strong>Visibility:</strong> ethtool counters, tracepoints, fault injection, raw logs, and packet captures.</li>
+          <li><strong>Visibility:</strong> <code>ethtool -S</code> counters, <code>ethtool -d</code> BAR0 register dumps, Linux kernel tracepoints, fault injection, raw logs, and packet captures.</li>
           <li><strong>DPDK:</strong> a separate one-port L2 forwarder validated with a virtual PCAP PMD.</li>
           <li><strong>Physical-lab track:</strong> a separate W5500 SPI netdev, Raspberry Pi overlay, bring-up procedure, and strict hardware evidence gate. The software preflight passes; hardware execution is pending.</li>
         </ul>

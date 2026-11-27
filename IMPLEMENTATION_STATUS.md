@@ -62,18 +62,27 @@ Physical hardware is not connected. There is no W5500 runtime, electrical,
 scope, logic-analyzer, board-lifecycle, or traffic claim yet. The Clang attempt
 hits the same GCC-configured Ubuntu external-header flags recorded above.
 
-## Post-baseline hardening (compile/CI-verified, pending next QEMU re-run)
+## Post-baseline upgrades and CI-executed QEMU verification
 
 - added real Linux `TRACE_EVENT` tracepoints (`xnic_tx_submit`,
   `xnic_rx_complete`, `xnic_reset`) in `driver/xnic_trace.h`
+- upgraded hot-path packet counters to lockless `u64_stats_sync` (per RX/TX
+  direction) and `atomic64_t` diagnostics with `static_assert` layout checks
+- added Byte Queue Limits (`netdev_sent_queue`, `netdev_completed_queue`,
+  `netdev_reset_queue`)
+- implemented Scatter-Gather TX (`NETIF_F_SG`) with `eop_index` batch cleanup,
+  partial-DMA-mapping rollback, and legacy 8254x hardware checksum offload
+  (`NETIF_F_HW_CSUM` via `CSS`/`CSO`/`CMD_IC`)
+- added `ethtool -d` non-destructive 19-register BAR0 dump (omitting `ICR` so
+  diagnostics never clear pending interrupts)
 - hardened `xnic_clean_rx()` / `xnic_poll()` against RX-refill-failure
-  re-entry (clears `DD`, masks IRQs until reset completes, guards `skb`)
-- synchronized `stats`/`diag` counters under `stats_lock` with `static_assert`
-  layout verification, serialized sysfs fault-injection writes under RTNL +
-  `reset_lock`, quiesced hardware via `xnic_hw_reset()` before freeing rings in
-  `xnic_down()`, and rejected `0xffffffff` in `xnic_get_link()`
+  re-entry, serialized sysfs fault controls under RTNL + `reset_lock`,
+  quiesced hardware via `xnic_hw_reset()` before freeing rings in `xnic_down()`,
+  and rejected `0xffffffff` in `xnic_get_link()`
 - hardened `xnic_w5500.c` with `IRQF_NO_AUTOEN`, explicit `request_threaded_irq`
   / `free_irq` lifetime ordering before `free_netdev()`, `cancel_work_sync`
   after `unregister_netdev()`, and non-spinning TX drop during teardown
-- upgraded `dpdk/xnic_forwarder.c` to `sigaction()` and replaced `LICENSE` with
-  full GNU GPL-2.0 text for clean license detection
+- upgraded `dpdk/xnic_forwarder.c` to `sigaction()`, replaced `LICENSE` with
+  full GNU GPL-2.0 text, and added live QEMU x86-64 CI runtime verification
+  (`scripts/ci/qemu-runtime-test.sh`) covering traffic, SG/csum features, BQL,
+  `ethtool -d`, live tracepoints, reset, and RX-allocation-failure recovery

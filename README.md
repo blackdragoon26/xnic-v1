@@ -31,13 +31,15 @@ never treated as validation.
 
 - PCI probe/remove, BAR0 MMIO, reset, MAC discovery, and `net_device` lifecycle
 - one coherent legacy RX ring and one TX ring with streaming skb DMA mappings
+- scatter-gather TX (`NETIF_F_SG`) with partial-mapping unwind and legacy hardware checksum offload (`NETIF_F_HW_CSUM`)
+- Byte Queue Limits (`BQL`) and lockless hot-path `u64_stats_sync` counters
 - interrupt acknowledgement and masking with NAPI receive processing
-- descriptor ownership barriers, TX queue stop/wake, and completion cleanup
+- descriptor ownership barriers, TX queue stop/wake, and `eop_index` batch completion cleanup
 - watchdog and RX-refill recovery serialized against close and removal
-- link reporting, `ethtool -S` diagnostics, tracepoints, and fault injection
+- link reporting, `ethtool -S` diagnostics, `ethtool -d` BAR0 register dump, kernel tracepoints, and fault injection
 - MSI allocation with INTx fallback
 
-Deliberately excluded: jumbo frames, multiqueue/RSS, MSI-X, SR-IOV, offloads,
+Deliberately excluded: jumbo frames, multiqueue/RSS, TSO/GSO, VLAN/RX-csum offloads, MSI-X, SR-IOV,
 power management, and full 8254x-family compatibility.
 
 ## Recorded results

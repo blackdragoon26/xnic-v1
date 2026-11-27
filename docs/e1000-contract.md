@@ -24,7 +24,8 @@ The implemented register subset is defined in `driver/xnic_e1000.h`:
 ## Descriptor rings
 
 Both rings contain a power-of-two number of 16-byte legacy descriptors. XNIC
-accepts 16–256 entries and defaults to 64. Index increment is therefore:
+accepts 32–256 entries (ensuring a maximum `MAX_SKB_FRAGS + 1` scatter-gather
+frame always fits) and defaults to 64. Index increment is therefore:
 
 ```text
 next = (current + 1) & (count - 1)

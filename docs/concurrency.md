@@ -8,7 +8,8 @@
 | TX completion | NAPI softirq | `tx_lock` |
 | RX completion | NAPI softirq | single NAPI instance |
 | interrupt | hard IRQ | device interrupt mask + NAPI state |
-| stats / diagnostics | hard IRQ, NAPI, softirq, ethtool | `stats_lock` (leaf spinlock) |
+| packet stats | NAPI RX, TX completion, `ndo_get_stats64` | lockless `u64_stats_sync` (per direction) + `atomic64_t` diagnostics |
+| BQL accounting | TX enqueue / TX completion / down | `tx_lock` (`netdev_sent_queue` / `netdev_completed_queue`) + `netdev_reset_queue` |
 | sysfs fault controls | process context | RTNL + `reset_lock` (+ `tx_lock` for stall) |
 | open/close | RTNL process context | RTNL + `reset_lock` |
 | recovery | workqueue process context | RTNL + `reset_lock` |

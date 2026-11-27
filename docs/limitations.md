@@ -7,7 +7,7 @@ Not implemented:
 
 - physical board bring-up or electrical validation
 - jumbo frames or multi-descriptor receive assembly
-- checksum/segmentation/VLAN/timestamp offloads
+- RX checksum, TSO/GSO, VLAN, or hardware timestamp offloads (legacy TX checksum offload and `NETIF_F_SG` are implemented)
 - multiqueue, RSS, MSI-X, SR-IOV, power management
 - EEPROM variants beyond the QEMU-compatible read path
 - multicast filter programming beyond default broadcast/unicast behavior
